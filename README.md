@@ -127,6 +127,7 @@ Configuration lives in these files:
 | `.ddev/.env.assistant-t3` | T3 version and port overrides |
 | `.ddev/config.assistant-t3.yaml` | Generated DDEV web port exposure |
 | `.ddev/docker-compose.assistant-t3.yaml` | Generated T3 state volume mount, and direct host port publishing when remote access is enabled |
+| `.ddev/traefik/config/config.assistant-t3.yaml` | Generated Traefik middleware forcing `X-Forwarded-Proto: https` on T3 HTTPS/WebSocket traffic |
 | `.ddev/t3/settings.json` | T3 server settings, using T3's settings schema |
 
 T3 keeps its runtime state outside the project `.ddev` directory, in the Docker volume `ddev-<project>-assistant`, which the `web` container mounts at `/mnt/ddev-global-cache/assistant-t3`. The state includes device pairings, the server identity, T3's database and the downloaded runtime, so it survives `ddev restart`, `ddev poweroff` and web image rebuilds. Each project has its own volume, so no other project's containers can read its T3 credentials. The add-on links T3's runtime `settings.json` back to `.ddev/t3/settings.json` so the user-editable server settings remain safe to commit.

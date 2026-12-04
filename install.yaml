@@ -103,6 +103,19 @@ post_install_actions:
       exit 1
     fi
 
+    project_tld="${DDEV_TLD:-}"
+    if [ -z "${project_tld}" ] && [ -f "config.yaml" ]; then
+      project_tld="$(awk -F: '/^project_tld:/ {
+        value = $2
+        gsub(/^[[:space:]]+|[[:space:]]+$/, "", value)
+        gsub(/^"|"$/, "", value)
+        gsub(/^'\''|'\''$/, "", value)
+        print value
+        exit
+      }' config.yaml)"
+    fi
+    project_tld="${project_tld:-ddev.site}"
+
     hash="$(printf '%s' "${sitename}" | cksum | awk '{print $1}')"
     offset="$(( (hash % 4500) * 2 ))"
     calculated_http_port="$(( 20000 + offset ))"
@@ -139,6 +152,32 @@ post_install_actions:
         container_port: ${container_port}
         http_port: ${http_port}
         https_port: ${https_port}
+    EOF
+
+    # Traefik forwards X-Forwarded-Proto: wss on WebSocket upgrades, which causes
+    # T3 Code's DPoP htu validation to fall back to http:// and fail with 401
+    # url_mismatch (pingdotgg/t3code#40725). Force https via a higher-priority
+    # router on the add-on's HTTPS entrypoint without taking over <project>.yaml.
+    mkdir -p traefik/config
+    cat > traefik/config/config.assistant-t3.yaml <<EOF
+    #ddev-generated
+    http:
+      middlewares:
+        ${sitename}-assistant-t3-https-proto:
+          headers:
+            customRequestHeaders:
+              X-Forwarded-Proto: "https"
+
+      routers:
+        ${sitename}-assistant-t3-https:
+          entrypoints:
+            - http-${https_port}
+          rule: Host(\`${sitename}.${project_tld}\`)
+          priority: 1000
+          service: "${sitename}-web-${container_port}"
+          middlewares:
+            - "${sitename}-assistant-t3-https-proto"
+          tls: true
     EOF
 
     if [ -n "${direct_bind_addresses}" ]; then
@@ -297,7 +336,7 @@ removal_actions:
   - |
     #ddev-description:Remove generated Assistant T3 files
     set -eu
-    for file in config.assistant-t3.yaml docker-compose.assistant-t3.yaml web-build/Dockerfile.assistant-t3; do
+    for file in config.assistant-t3.yaml docker-compose.assistant-t3.yaml traefik/config/config.assistant-t3.yaml web-build/Dockerfile.assistant-t3; do
       if [ -f "${file}" ] && grep -q "#ddev-generated" "${file}"; then
         rm -f "${file}"
       fi
