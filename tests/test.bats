@@ -53,6 +53,7 @@ health_checks() {
   run test -x ".ddev/commands/web/t3"
   assert_success
   assert_file_exists ".ddev/config.assistant-t3.yaml"
+  assert_file_exists ".ddev/traefik/config/config.assistant-t3.yaml"
   assert_file_exists ".ddev/web-build/Dockerfile.assistant-t3"
   assert_file_exists ".ddev/.env.assistant-t3"
   assert_file_exists ".ddev/t3/settings.json"
@@ -101,6 +102,13 @@ health_checks() {
   run grep -E "^nodejs_version:" ".ddev/config.assistant-t3.yaml"
   assert_failure
 
+  run grep -F -- "- http-${expected_https_port}" ".ddev/traefik/config/config.assistant-t3.yaml"
+  assert_success
+  run grep -F -- "service: \"${PROJNAME}-web-${expected_container_port}\"" ".ddev/traefik/config/config.assistant-t3.yaml"
+  assert_success
+  run grep -F -- "X-Forwarded-Proto: \"https\"" ".ddev/traefik/config/config.assistant-t3.yaml"
+  assert_success
+
   run ddev exec sudo test -e /root/.t3
   assert_failure
 
@@ -124,8 +132,55 @@ health_checks() {
     assert_direct_port_answers "${expected_direct_port}"
   fi
 
+  assert_traefik_https_proto "${expected_https_port}" "${expected_container_port}"
   assert_settings_link_writable
   assert_state_persists
+}
+
+# Traefik sends X-Forwarded-Proto: wss on WebSocket upgrades by default, which
+# breaks T3 Code's DPoP htu validation (pingdotgg/t3code#40725). Verify that
+# ddev-router delivers X-Forwarded-Proto: https to the web container on /ws.
+assert_traefik_https_proto() {
+  local https_port="${1}"
+  local container_port="${2}"
+  local probe_script="${TESTDIR}/.t3-xfp-probe.js"
+
+  ddev exec bash -c "pkill -f 't3 serve'" >/dev/null 2>&1 || true
+
+  cat > "${probe_script}" <<EOF
+const http = require("http");
+const server = http.createServer((req, res) => {
+  res.writeHead(200, { "content-type": "text/plain" });
+  res.end(req.headers["x-forwarded-proto"] || "");
+});
+server.on("upgrade", (req, socket) => {
+  const body = req.headers["x-forwarded-proto"] || "";
+  socket.write(
+    "HTTP/1.1 200 OK\\r\\nContent-Type: text/plain\\r\\nContent-Length: " +
+      Buffer.byteLength(body) +
+      "\\r\\n\\r\\n" +
+      body
+  );
+  socket.end();
+  server.close();
+});
+server.listen(${container_port}, "0.0.0.0");
+setTimeout(() => process.exit(0), 15000).unref();
+EOF
+
+  docker exec -d "ddev-${PROJNAME}-web" node "/var/www/html/.t3-xfp-probe.js"
+  sleep 1
+
+  run curl -sk --http1.1 --max-time 5 \
+    --resolve "${PROJNAME}.ddev.site:${https_port}:127.0.0.1" \
+    -H "Connection: Upgrade" \
+    -H "Upgrade: websocket" \
+    -H "Sec-WebSocket-Version: 13" \
+    -H "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==" \
+    "https://${PROJNAME}.ddev.site:${https_port}/ws"
+  rm -f "${probe_script}"
+  assert_success
+  assert_output "https"
 }
 
 # T3 keeps pairings, server identity and its database in T3CODE_HOME, so that
@@ -331,6 +386,7 @@ EOF
   assert_file_not_exists ".ddev/commands/web/t3"
   assert_file_not_exists ".ddev/config.assistant-t3.yaml"
   assert_file_not_exists ".ddev/docker-compose.assistant-t3.yaml"
+  assert_file_not_exists ".ddev/traefik/config/config.assistant-t3.yaml"
   assert_file_not_exists ".ddev/web-build/Dockerfile.assistant-t3"
   assert_file_exists ".ddev/.env.assistant-t3"
   assert_file_exists ".ddev/t3/settings.json"
@@ -353,6 +409,7 @@ EOF
   run ddev add-on remove assistant-t3
   assert_success
   assert_file_exists ".ddev/config.assistant-t3.yaml"
+  assert_file_not_exists ".ddev/traefik/config/config.assistant-t3.yaml"
   assert_file_not_exists ".ddev/web-build/Dockerfile.assistant-t3"
 }
 
