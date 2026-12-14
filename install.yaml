@@ -284,6 +284,10 @@ post_install_actions:
         npm install --global "t3@${version}"; \\
         command -v t3 >/dev/null; \\
         npm ls --global t3
+    # Docker fills an empty named volume from the image directory it is mounted
+    # on, owner included. Without this the state volume starts owned by root,
+    # and "t3" in a "ddev ssh" shell cannot download its runtime there.
+    RUN mkdir -p /mnt/assistant-t3 && chown "\${uid}:\${gid}" /mnt/assistant-t3
     EOF
 
     if [ ! -f t3/settings.json ] || [ "$(tr -d '[:space:]' < t3/settings.json)" = "{}" ]; then

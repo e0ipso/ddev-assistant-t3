@@ -170,7 +170,9 @@ Hash collisions are possible. Override the ports if two projects calculate the s
 
 ## Upgrading from versions that kept state in a project directory
 
-Earlier versions mounted the state volume at `/mnt/ddev-global-cache/assistant-t3` and kept T3's state one level down, in a directory named after the project. After you upgrade the add-on and run `ddev restart`, the first `ddev t3 start` moves that state to the root of the volume, so paired devices keep their access.
+Earlier versions mounted the state volume at `/mnt/ddev-global-cache/assistant-t3` and kept T3's state one level down, in a directory named after the project. After you upgrade the add-on and run `ddev restart`, the first `ddev t3 start` moves that state to the root of the volume, so paired devices keep their access. If T3 already created new state at the root, for example because you ran `t3 serve` in a `ddev ssh` shell first, `ddev t3 start` stops and tells you which copy to delete.
+
+On DDEV versions earlier than v1.25.6, the volume used to hide the `assistant-t3` directory of DDEV's shared `ddev-global-cache` volume. It no longer does, so state left there by add-on versions without the state volume becomes visible in this project's `web` container again. Other projects' containers could always see it. Delete it as shown in the next section.
 
 Those versions set `T3CODE_HOME` only for `ddev t3 start`. Running `t3` in a `ddev ssh` shell downloaded a second copy of T3 into `~/.t3` inside the container. `ddev restart` recreates the container and removes that copy.
 

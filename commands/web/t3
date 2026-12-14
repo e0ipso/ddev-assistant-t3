@@ -10,6 +10,8 @@ set -euo pipefail
 
 DDEV_CONFIG_DIR="${DDEV_CONFIG_DIR:-/mnt/ddev_config}"
 DDEV_APPROOT_DIR="${DDEV_APPROOT_DIR:-/var/www/html}"
+# Mount point of the project's T3 state volume, set in docker-compose.assistant-t3.yaml.
+ASSISTANT_T3_HOME="/mnt/assistant-t3"
 
 usage() {
   cat <<'EOF'
@@ -106,30 +108,51 @@ ensure_state_dir_writable() {
   fi
 }
 
-# Earlier versions kept T3's home one level down, in <volume>/<project>. Move it
-# up when that directory is the only entry, so pairings and the downloaded
-# runtime survive the upgrade. Renaming the directory first keeps the move safe
-# when the project name equals one of the entries inside it, such as "runtime".
+# Earlier versions kept T3's home one level down, in <volume>/<project>, and
+# always linked <home>/userdata/settings.json. Move that home to the volume
+# root, so pairings survive the upgrade. Only a linked settings.json counts as
+# evidence, so a current-layout entry that happens to share the project name,
+# such as the launcher's "runtime" directory, is never taken for old state.
+# Renaming the directory first keeps the move safe when the project name equals
+# one of the entries inside it, and lets an interrupted move resume.
 migrate_legacy_state() {
   local state_dir="$1"
   local sitename="${DDEV_SITENAME:-${DDEV_PROJECT:-}}"
   local legacy_dir="${state_dir}/${sitename}"
   local staging_dir="${state_dir}/.assistant-t3-migrating"
-  local entries
 
   [ -n "${sitename}" ] || return 0
   if [ ! -d "${staging_dir}" ]; then
     [ -d "${legacy_dir}" ] && [ ! -L "${legacy_dir}" ] || return 0
-    entries="$(ls -A "${state_dir}")"
-    [ "${entries}" = "${sitename}" ] || return 0
+    [ -L "${legacy_dir}/userdata/settings.json" ] || return 0
+    if [ -e "${state_dir}/userdata/settings.json" ] || [ -L "${state_dir}/userdata/settings.json" ]; then
+      return 0
+    fi
     mv "${legacy_dir}" "${staging_dir}"
   fi
 
   echo "assistant-t3: moving T3 state from ${legacy_dir} to ${state_dir}" >&2
   find "${staging_dir}" -mindepth 1 -maxdepth 1 -exec mv -n -t "${state_dir}" {} +
-  if ! rmdir "${staging_dir}"; then
-    echo "assistant-t3: some entries of ${staging_dir} already exist in ${state_dir}; move or delete them by hand" >&2
+
+  # A "t3" run in a shell before this start can download the runtime to the
+  # new location first. The runtime is a download cache, so drop the old copy.
+  if [ -d "${staging_dir}/runtime" ] && [ -d "${state_dir}/runtime" ]; then
+    rm -rf "${staging_dir}/runtime"
+  fi
+
+  if [ -e "${staging_dir}/userdata" ]; then
+    cat >&2 <<EOF
+assistant-t3: ${state_dir}/userdata already exists, so the old T3 state in
+${staging_dir}/userdata was not moved. Stop every T3 process, then either:
+  - keep the old state and its paired devices: delete ${state_dir}/userdata
+  - keep the new state: delete ${staging_dir}/userdata
+and run "ddev t3 start" again.
+EOF
     exit 1
+  fi
+
+  if ! rmdir "${staging_dir}" 2>/dev/null; then
+    echo "assistant-t3: some entries of ${staging_dir} already exist in ${state_dir}; T3 starts without them. Move or delete them by hand." >&2
   fi
 }
 
@@ -138,13 +161,14 @@ prepare_t3_home() {
   # temp file next to the symlink target, so link to the writable app root copy.
   local t3_config_dir="${DDEV_APPROOT_DIR}/.ddev/t3"
   # The add-on sets T3CODE_HOME for the whole web container, on the project's
-  # state volume.
+  # state volume. Accept no other value: this function changes the owner of
+  # that directory with sudo and moves files inside it.
   local t3_runtime_home="${T3CODE_HOME:-}"
   local t3_runtime_userdata="${t3_runtime_home}/userdata"
   local settings_file="${t3_config_dir}/settings.json"
   local settings_link="${t3_runtime_userdata}/settings.json"
 
-  if [ -z "${t3_runtime_home}" ] || [ ! -d "${t3_runtime_home}" ]; then
+  if [ "${t3_runtime_home}" != "${ASSISTANT_T3_HOME}" ] || [ -L "${t3_runtime_home}" ] || [ ! -d "${t3_runtime_home}" ]; then
     echo "assistant-t3: T3CODE_HOME does not point at the T3 state volume. Run \"ddev restart\" to apply the add-on configuration." >&2
     exit 1
   fi
