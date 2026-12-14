@@ -61,7 +61,9 @@ health_checks() {
   # The compose file always mounts the T3 state volume, and only publishes
   # ports when a direct bind address is set.
   assert_file_exists ".ddev/docker-compose.assistant-t3.yaml"
-  run grep -F -- "- assistant-t3-state:/mnt/ddev-global-cache/assistant-t3" ".ddev/docker-compose.assistant-t3.yaml"
+  run grep -F -- "- assistant-t3-state:/mnt/assistant-t3" ".ddev/docker-compose.assistant-t3.yaml"
+  assert_success
+  run grep -F -- "T3CODE_HOME: /mnt/assistant-t3" ".ddev/docker-compose.assistant-t3.yaml"
   assert_success
   if [ -z "${expected_direct_bind_addresses}" ]; then
     run grep -E "^[[:space:]]*ports:" ".ddev/docker-compose.assistant-t3.yaml"
@@ -109,12 +111,7 @@ health_checks() {
   run grep -F -- "X-Forwarded-Proto: \"https\"" ".ddev/traefik/config/config.assistant-t3.yaml"
   assert_success
 
-  run ddev exec sudo test -e /root/.t3
-  assert_failure
-
-  run ddev exec bash -lc "command -v t3 && t3 --version"
-  assert_success
-  assert_output --partial "t3"
+  assert_single_t3_install
 
   run ddev t3 help
   assert_success
@@ -132,9 +129,47 @@ health_checks() {
     assert_direct_port_answers "${expected_direct_port}"
   fi
 
+  # Running the server must not have created a second T3 home either.
+  run ddev exec bash -c 'test ! -e "${HOME}/.t3"'
+  assert_success
+
   assert_traefik_https_proto "${expected_https_port}" "${expected_container_port}"
   assert_settings_link_writable
   assert_state_persists
+}
+
+# The t3 npm launcher downloads its runtime into T3CODE_HOME, or into ~/.t3 when
+# it is unset. Every shell in the web container has to get the project's
+# T3CODE_HOME, so "t3" in a "ddev ssh" shell runs the same copy of T3, with the
+# same state, as "ddev t3 start".
+assert_single_t3_install() {
+  run ddev exec printenv T3CODE_HOME
+  assert_success
+  assert_output "/mnt/assistant-t3"
+
+  run ddev exec bash -lc 'echo "${T3CODE_HOME}"'
+  assert_success
+  assert_output "/mnt/assistant-t3"
+
+  # The image hands the volume to the web container user, so a shell can
+  # download the runtime before "ddev t3 start" ever ran.
+  run ddev exec bash -c 'test -w "${T3CODE_HOME}"'
+  assert_success
+
+  run ddev exec bash -lc "type -a t3"
+  assert_success
+  assert_equal "$(printf '%s\n' "${output}" | grep -c '^t3 is ')" 1
+
+  run ddev exec bash -lc "t3 --version"
+  assert_success
+  assert_output --partial "t3"
+
+  run ddev exec bash -c 'ls -d "${T3CODE_HOME}"/runtime/versions/*'
+  assert_success
+  run ddev exec bash -c 'test ! -e "${HOME}/.t3"'
+  assert_success
+  run ddev exec sudo test -e /root/.t3
+  assert_failure
 }
 
 # Traefik sends X-Forwarded-Proto: wss on WebSocket upgrades by default, which
@@ -187,8 +222,8 @@ EOF
 # directory has to be on the project's state volume, not on the container's
 # writable layer that every recreate of the web container throws away.
 assert_state_persists() {
-  local state_dir="/mnt/ddev-global-cache/assistant-t3"
-  local marker="${state_dir}/${PROJNAME}/persistence-marker"
+  local state_dir="/mnt/assistant-t3"
+  local marker="${state_dir}/persistence-marker"
 
   run docker volume inspect --format '{{.Name}}' "${STATE_VOLUME}"
   assert_success
@@ -212,7 +247,7 @@ assert_state_persists() {
 # T3 saves settings.json by creating a temp file beside the symlink target, so
 # the directory the link resolves to has to be writable inside the container.
 assert_settings_link_writable() {
-  local settings_link="/mnt/ddev-global-cache/assistant-t3/${PROJNAME}/userdata/settings.json"
+  local settings_link="/mnt/assistant-t3/userdata/settings.json"
 
   run ddev exec bash -c "readlink -f '${settings_link}'"
   assert_success
@@ -371,6 +406,122 @@ EOF
   assert_failure
   assert_output --partial "ASSISTANT_T3_DIRECT_BIND_ADDRESS entries must be an IPv4 address"
   assert_file_not_exists ".ddev/docker-compose.assistant-t3.yaml"
+}
+
+# Seeds the state volume before the add-on mounts it, as the web container user.
+seed_state_volume() {
+  local script="$1"
+  local web_uid web_gid
+
+  web_uid="$(ddev exec id -u)"
+  web_gid="$(ddev exec id -g)"
+  run docker run --rm -v "${STATE_VOLUME}:/state" busybox:1.36 sh -c "${script} && chown -R '${web_uid}:${web_gid}' /state"
+  assert_success
+}
+
+# Earlier versions kept T3's home in <volume>/<project>. The first start after
+# the upgrade moves it to the volume root, so devices stay paired. Running "t3"
+# in a shell first puts a runtime at the root before the move. Naming an entry
+# like the project checks that the move survives that collision.
+@test "upgrade moves state out of the project directory" {
+  set -eu -o pipefail
+  local old="/state/${PROJNAME}"
+
+  seed_state_volume "
+    mkdir -p '${old}/userdata' '${old}/${PROJNAME}' '${old}/runtime/versions/0.0.0-legacy' &&
+    ln -s /var/www/html/.ddev/t3/settings.json '${old}/userdata/settings.json' &&
+    echo kept > '${old}/userdata/legacy-marker' &&
+    echo nested > '${old}/${PROJNAME}/nested-marker'"
+
+  run ddev add-on get "${DIR}"
+  assert_success
+  run ddev restart -y
+  assert_success
+  run ddev exec bash -lc "t3 --version"
+  assert_success
+
+  run timeout 20s ddev t3 start
+  assert_failure 124
+  assert_output --partial "moving T3 state from /mnt/assistant-t3/${PROJNAME} to /mnt/assistant-t3"
+  assert_output --partial "Starting T3 in the web container"
+
+  run ddev exec cat /mnt/assistant-t3/userdata/legacy-marker
+  assert_success
+  assert_output "kept"
+  run ddev exec cat "/mnt/assistant-t3/${PROJNAME}/nested-marker"
+  assert_success
+  assert_output "nested"
+  run ddev exec test -e /mnt/assistant-t3/runtime/versions/0.0.0-legacy
+  assert_failure
+  run ddev exec test -e /mnt/assistant-t3/.assistant-t3-migrating
+  assert_failure
+}
+
+# When T3 already wrote new state at the volume root, for example through
+# "t3 serve" in a shell, the start must stop instead of silently picking the
+# new state. Deleting one copy, as the message says, finishes the move.
+@test "upgrade stops when old and new state both exist" {
+  set -eu -o pipefail
+  local old="/state/${PROJNAME}"
+
+  seed_state_volume "
+    mkdir -p '${old}/userdata' /state/userdata &&
+    ln -s /var/www/html/.ddev/t3/settings.json '${old}/userdata/settings.json' &&
+    echo old > '${old}/userdata/marker' &&
+    echo '{}' > /state/userdata/settings.json &&
+    echo new > /state/userdata/marker"
+
+  run ddev add-on get "${DIR}"
+  assert_success
+  run ddev restart -y
+  assert_success
+
+  run timeout 60s ddev t3 start
+  assert_failure 1
+  assert_output --partial "/mnt/assistant-t3/userdata already exists, so the old T3 state"
+  refute_output --partial "Starting T3"
+  run ddev exec cat /mnt/assistant-t3/userdata/marker
+  assert_success
+  assert_output "new"
+  run ddev exec cat /mnt/assistant-t3/.assistant-t3-migrating/userdata/marker
+  assert_success
+  assert_output "old"
+
+  # A second start still stops: the choice is the user's.
+  run timeout 60s ddev t3 start
+  assert_failure 1
+  assert_output --partial "was not moved"
+
+  run ddev exec rm -rf /mnt/assistant-t3/userdata
+  assert_success
+  run timeout 20s ddev t3 start
+  assert_failure 124
+  assert_output --partial "Starting T3 in the web container"
+  run ddev exec cat /mnt/assistant-t3/userdata/marker
+  assert_success
+  assert_output "old"
+  run ddev exec test -e /mnt/assistant-t3/.assistant-t3-migrating
+  assert_failure
+}
+
+# A directory named like the project is only old state when it holds the
+# settings link every earlier version created. Anything else stays in place.
+@test "upgrade leaves a project-named directory without old state alone" {
+  set -eu -o pipefail
+
+  seed_state_volume "mkdir -p '/state/${PROJNAME}/versions' && echo keep > '/state/${PROJNAME}/versions/marker'"
+
+  run ddev add-on get "${DIR}"
+  assert_success
+  run ddev restart -y
+  assert_success
+
+  run timeout 20s ddev t3 start
+  assert_failure 124
+  refute_output --partial "moving T3 state"
+  run ddev exec cat "/mnt/assistant-t3/${PROJNAME}/versions/marker"
+  assert_success
+  assert_output "keep"
 }
 
 # post_install_actions generate most files, so DDEV only removes them through
