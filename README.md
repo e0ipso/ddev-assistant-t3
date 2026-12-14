@@ -130,7 +130,7 @@ Configuration lives in these files:
 | `.ddev/traefik/config/config.assistant-t3.yaml` | Generated Traefik middleware forcing `X-Forwarded-Proto: https` on T3 HTTPS/WebSocket traffic |
 | `.ddev/t3/settings.json` | T3 server settings, using T3's settings schema |
 
-T3 keeps its runtime state outside the project `.ddev` directory, in the Docker volume `ddev-<project>-assistant`, which the `web` container mounts at `/mnt/ddev-global-cache/assistant-t3`. The state includes device pairings, the server identity, T3's database and the downloaded runtime, so it survives `ddev restart`, `ddev poweroff` and web image rebuilds. Each project has its own volume, so no other project's containers can read its T3 credentials. The add-on links T3's runtime `settings.json` back to `.ddev/t3/settings.json` so the user-editable server settings remain safe to commit.
+T3 keeps its runtime state outside the project `.ddev` directory, in the Docker volume `ddev-<project>-assistant`, which the `web` container mounts at `/mnt/assistant-t3`. The add-on sets `T3CODE_HOME=/mnt/assistant-t3` for the whole `web` container, so `t3` in a `ddev ssh` shell uses the same T3 installation and state as `ddev t3 start`. The state includes device pairings, the server identity, T3's database and the downloaded runtime, so it survives `ddev restart`, `ddev poweroff` and web image rebuilds. Each project has its own volume, so no other project's containers can read its T3 credentials. The add-on links T3's runtime `settings.json` back to `.ddev/t3/settings.json` so the user-editable server settings remain safe to commit.
 
 To override the exposed ports or installed T3 version:
 
@@ -167,6 +167,12 @@ https_port="$(( http_port + 1 ))"
 ```
 
 Hash collisions are possible. Override the ports if two projects calculate the same pair.
+
+## Upgrading from versions that kept state in a project directory
+
+Earlier versions mounted the state volume at `/mnt/ddev-global-cache/assistant-t3` and kept T3's state one level down, in a directory named after the project. After you upgrade the add-on and run `ddev restart`, the first `ddev t3 start` moves that state to the root of the volume, so paired devices keep their access.
+
+Those versions set `T3CODE_HOME` only for `ddev t3 start`. Running `t3` in a `ddev ssh` shell downloaded a second copy of T3 into `~/.t3` inside the container. `ddev restart` recreates the container and removes that copy.
 
 ## Upgrading from versions without the state volume
 

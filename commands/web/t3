@@ -96,7 +96,7 @@ calculate_default_ports() {
 # Docker creates the T3 state volume owned by root. Hand its root to the web
 # container user once, so T3 can write its state there.
 ensure_state_dir_writable() {
-  local state_dir="/mnt/ddev-global-cache/assistant-t3"
+  local state_dir="$1"
 
   [ -d "${state_dir}" ] || return 0
   [ -w "${state_dir}" ] && return 0
@@ -106,17 +106,51 @@ ensure_state_dir_writable() {
   fi
 }
 
+# Earlier versions kept T3's home one level down, in <volume>/<project>. Move it
+# up when that directory is the only entry, so pairings and the downloaded
+# runtime survive the upgrade. Renaming the directory first keeps the move safe
+# when the project name equals one of the entries inside it, such as "runtime".
+migrate_legacy_state() {
+  local state_dir="$1"
+  local sitename="${DDEV_SITENAME:-${DDEV_PROJECT:-}}"
+  local legacy_dir="${state_dir}/${sitename}"
+  local staging_dir="${state_dir}/.assistant-t3-migrating"
+  local entries
+
+  [ -n "${sitename}" ] || return 0
+  if [ ! -d "${staging_dir}" ]; then
+    [ -d "${legacy_dir}" ] && [ ! -L "${legacy_dir}" ] || return 0
+    entries="$(ls -A "${state_dir}")"
+    [ "${entries}" = "${sitename}" ] || return 0
+    mv "${legacy_dir}" "${staging_dir}"
+  fi
+
+  echo "assistant-t3: moving T3 state from ${legacy_dir} to ${state_dir}" >&2
+  find "${staging_dir}" -mindepth 1 -maxdepth 1 -exec mv -n -t "${state_dir}" {} +
+  if ! rmdir "${staging_dir}"; then
+    echo "assistant-t3: some entries of ${staging_dir} already exist in ${state_dir}; move or delete them by hand" >&2
+    exit 1
+  fi
+}
+
 prepare_t3_home() {
-  local sitename="${DDEV_SITENAME:-${DDEV_PROJECT:-default}}"
   # DDEV mounts /mnt/ddev_config read-only. T3 saves settings.json by writing a
   # temp file next to the symlink target, so link to the writable app root copy.
   local t3_config_dir="${DDEV_APPROOT_DIR}/.ddev/t3"
-  local t3_runtime_home="${ASSISTANT_T3_RUNTIME_DIR:-/mnt/ddev-global-cache/assistant-t3/${sitename}}"
+  # The add-on sets T3CODE_HOME for the whole web container, on the project's
+  # state volume.
+  local t3_runtime_home="${T3CODE_HOME:-}"
   local t3_runtime_userdata="${t3_runtime_home}/userdata"
   local settings_file="${t3_config_dir}/settings.json"
   local settings_link="${t3_runtime_userdata}/settings.json"
 
-  ensure_state_dir_writable
+  if [ -z "${t3_runtime_home}" ] || [ ! -d "${t3_runtime_home}" ]; then
+    echo "assistant-t3: T3CODE_HOME does not point at the T3 state volume. Run \"ddev restart\" to apply the add-on configuration." >&2
+    exit 1
+  fi
+
+  ensure_state_dir_writable "${t3_runtime_home}"
+  migrate_legacy_state "${t3_runtime_home}"
   mkdir -p "${t3_config_dir}" "${t3_runtime_userdata}"
   if [ ! -f "${settings_file}" ]; then
     cat > "${settings_file}" <<'EOF'

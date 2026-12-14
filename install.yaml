@@ -222,20 +222,25 @@ post_install_actions:
       fi
     fi
 
-    # DDEV v1.25.6 stopped mounting the shared ddev-global-cache volume in the
-    # web container, so T3CODE_HOME would sit on the container's writable layer
-    # and lose pairings and server identity on every recreate. A per-project
-    # volume keeps that state, and keeps one project's T3 credentials out of
-    # other projects' containers. On older DDEV versions it hides the
-    # assistant-t3 directory of the still-mounted ddev-global-cache volume.
-    # Keep the volume entry unquoted: "ddev t3 start" reads quoted list entries
-    # in this file as direct publishes.
+    # T3 keeps pairings, server identity, its database and the downloaded
+    # runtime in T3CODE_HOME. A per-project volume keeps that state across
+    # container recreates, and keeps one project's T3 credentials out of other
+    # projects' containers. The mount path is unrelated to DDEV's shared
+    # ddev-global-cache volume on purpose.
+    # T3CODE_HOME is set for the whole container, not only in "ddev t3 start":
+    # the t3 npm launcher downloads its runtime into T3CODE_HOME, or into ~/.t3
+    # when it is unset, so a "ddev ssh" shell would otherwise run a second copy
+    # of T3 with separate state.
+    # Keep the volume and environment entries unquoted: "ddev t3 start" reads
+    # quoted list entries in this file as direct publishes.
     {
       echo "#ddev-generated"
       echo "services:"
       echo "  web:"
+      echo "    environment:"
+      echo "      T3CODE_HOME: /mnt/assistant-t3"
       echo "    volumes:"
-      echo "      - assistant-t3-state:/mnt/ddev-global-cache/assistant-t3"
+      echo "      - assistant-t3-state:/mnt/assistant-t3"
       if [ -n "${direct_bind_addresses}" ]; then
         echo "    # Publishes the T3 container port straight on the host, bypassing ddev-router."
         echo "    # ddev-router only answers requests whose Host header matches a project hostname"
@@ -264,9 +269,9 @@ post_install_actions:
     # Since 0.0.41 the npm package is a launcher for T3's prebuilt runtime, so
     # the build needs no compilers. Don't run "t3" here, not even "t3 --version":
     # since 0.1.1 the launcher first downloads that runtime into T3CODE_HOME,
-    # which would bake a copy into the image that "ddev t3 start" never uses,
-    # since it points T3CODE_HOME at the global cache. "npm ls" prints the
-    # installed version without running it.
+    # which would bake a copy into the image that nothing uses, since the
+    # container's T3CODE_HOME points at the project's state volume. "npm ls"
+    # prints the installed version without running it.
     mkdir -p web-build t3
     cat > web-build/Dockerfile.assistant-t3 <<EOF
     #ddev-generated
