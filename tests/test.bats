@@ -457,6 +457,53 @@ seed_state_volume() {
   assert_failure
 }
 
+# When T3 already wrote new state at the volume root, for example through
+# "t3 serve" in a shell, the start must stop instead of silently picking the
+# new state. Deleting one copy, as the message says, finishes the move.
+@test "upgrade stops when old and new state both exist" {
+  set -eu -o pipefail
+  local old="/state/${PROJNAME}"
+
+  seed_state_volume "
+    mkdir -p '${old}/userdata' /state/userdata &&
+    ln -s /var/www/html/.ddev/t3/settings.json '${old}/userdata/settings.json' &&
+    echo old > '${old}/userdata/marker' &&
+    echo '{}' > /state/userdata/settings.json &&
+    echo new > /state/userdata/marker"
+
+  run ddev add-on get "${DIR}"
+  assert_success
+  run ddev restart -y
+  assert_success
+
+  run timeout 60s ddev t3 start
+  assert_failure 1
+  assert_output --partial "/mnt/assistant-t3/userdata already exists, so the old T3 state"
+  refute_output --partial "Starting T3"
+  run ddev exec cat /mnt/assistant-t3/userdata/marker
+  assert_success
+  assert_output "new"
+  run ddev exec cat /mnt/assistant-t3/.assistant-t3-migrating/userdata/marker
+  assert_success
+  assert_output "old"
+
+  # A second start still stops: the choice is the user's.
+  run timeout 60s ddev t3 start
+  assert_failure 1
+  assert_output --partial "was not moved"
+
+  run ddev exec rm -rf /mnt/assistant-t3/userdata
+  assert_success
+  run timeout 20s ddev t3 start
+  assert_failure 124
+  assert_output --partial "Starting T3 in the web container"
+  run ddev exec cat /mnt/assistant-t3/userdata/marker
+  assert_success
+  assert_output "old"
+  run ddev exec test -e /mnt/assistant-t3/.assistant-t3-migrating
+  assert_failure
+}
+
 # A directory named like the project is only old state when it holds the
 # settings link every earlier version created. Anything else stays in place.
 @test "upgrade leaves a project-named directory without old state alone" {

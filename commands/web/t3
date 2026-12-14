@@ -125,9 +125,9 @@ migrate_legacy_state() {
   if [ ! -d "${staging_dir}" ]; then
     [ -d "${legacy_dir}" ] && [ ! -L "${legacy_dir}" ] || return 0
     [ -L "${legacy_dir}/userdata/settings.json" ] || return 0
-    if [ -e "${state_dir}/userdata/settings.json" ] || [ -L "${state_dir}/userdata/settings.json" ]; then
-      return 0
-    fi
+    # Move even when the root already has userdata, for example from a "t3
+    # serve" in a shell. The check after the move then stops with a choice
+    # instead of silently starting T3 with new state and no paired devices.
     mv "${legacy_dir}" "${staging_dir}"
   fi
 
