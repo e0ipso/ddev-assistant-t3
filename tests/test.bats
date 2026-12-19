@@ -350,6 +350,10 @@ EOF
   assert_success
   run ddev restart -y
   assert_success
+  # DDEV's custom configuration check must not list the generated files.
+  refute_output --partial "assistant-t3.yaml"
+  refute_output --partial "Dockerfile.assistant-t3"
+  refute_output --partial ".env.assistant-t3"
   read -r _ _ expected_direct_port < <(expected_ports_for_project "${PROJNAME}")
   health_checks 21000 21001 3774 127.0.0.1 "${expected_direct_port}"
 
