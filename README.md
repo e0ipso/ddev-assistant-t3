@@ -148,11 +148,18 @@ no TLS for LAN clients.
 
 ### Security
 
-T3 drives assistant CLIs that execute code in the web container and it has no
-authentication of its own. Anyone who can reach the direct port controls those assistants
-and, through them, the project. Prefer listing the specific addresses you need over
-`0.0.0.0`, which also publishes T3 on coffee-shop Wi-Fi and every other attached network,
-and leave remote access off when it is not needed.
+T3 drives assistant CLIs that execute code in the web container, so a client that T3
+accepts controls those assistants and, through them, the project. T3 refuses WebSocket
+connections without a credential. A device gets one by pairing with a one-time token from
+`ddev t3 pair`, which expires after 5 minutes unless you pass `--ttl`. The session that
+pairing creates lasts 30 days. Treat pairing links and the output of `ddev t3 start` like
+passwords.
+
+The direct port serves plain HTTP. On any address other than `127.0.0.1`, the pairing token
+and the session cross the network without encryption. Tailscale encrypts traffic between
+peers, but a LAN or public Wi-Fi does not. Prefer listing the specific addresses you need
+over `0.0.0.0`, which also publishes T3 on coffee-shop Wi-Fi and every other attached
+network, and leave remote access off when it is not needed.
 
 ## Advanced Customization
 
