@@ -172,8 +172,8 @@ post_install_actions:
     mkdir -p traefik/config
     cat > traefik/config/config.assistant-t3.yaml <<EOF
     #assistant-t3-generated
-    #ddev-silent-no-warn
     # Managed by ddev-assistant-t3. Remove the marker above to keep edits on add-on removal.
+    #ddev-silent-no-warn
     http:
       middlewares:
         ${sitename}-assistant-t3-https-proto:
