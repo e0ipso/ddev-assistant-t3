@@ -345,7 +345,9 @@ form_url_encode() {
 validate_base_url() {
   local base_url="$1"
 
-  if ! printf '%s' "${base_url}" | grep -Eq '^https?://([A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?|\[[0-9A-Fa-f:.]+\])(:[0-9]{1,5})?$'; then
+  local pattern='^https?://([A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?|\[[0-9A-Fa-f:.]+\])(:[0-9]{1,5})?$'
+
+  if ! [[ "${base_url}" =~ ${pattern} ]]; then
     echo "assistant-t3: --base-url must look like http(s)://host[:port] with no path, got '${base_url}'" >&2
     exit 1
   fi
@@ -378,9 +380,22 @@ pair_t3() {
         esac
         shift 2
         ;;
-      --base-url=*) base_url="${1#*=}"; shift ;;
-      --ttl=*) ttl="${1#*=}"; shift ;;
-      --label=*) label="${1#*=}"; shift ;;
+      --base-url=*|--ttl=*|--label=*)
+        if [ -z "${1#*=}" ]; then
+          echo "assistant-t3: ${1%%=*} needs a value" >&2
+          exit 1
+        fi
+        case "$1" in
+          --base-url=*) base_url="${1#*=}" ;;
+          --ttl=*) ttl="${1#*=}" ;;
+          --label=*) label="${1#*=}" ;;
+        esac
+        shift
+        ;;
+      -h|--help)
+        usage
+        exit 0
+        ;;
       *)
         echo "assistant-t3: unknown pair option '$1'" >&2
         usage >&2
