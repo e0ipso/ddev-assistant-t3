@@ -305,6 +305,37 @@ teardown() {
   fi
 }
 
+# Starts T3 in the background and waits until it answers through ddev-router.
+start_t3_in_background() {
+  local https_port="${1}"
+  local status=""
+
+  ddev t3 start > "${TESTDIR}/t3-background.log" 2>&1 &
+  T3_BACKGROUND_PID=$!
+
+  for _ in $(seq 1 45); do
+    status="$(curl -s -o /dev/null -w '%{http_code}' --max-time 3 "https://${PROJNAME}.ddev.site:${https_port}/.well-known/t3/environment" || true)"
+    [ "${status}" = "200" ] && return 0
+    sleep 2
+  done
+
+  stop_t3_in_background
+  fail "T3 did not answer on https://${PROJNAME}.ddev.site:${https_port}: $(cat "${TESTDIR}/t3-background.log")"
+}
+
+stop_t3_in_background() {
+  kill "${T3_BACKGROUND_PID}" 2>/dev/null || true
+  wait "${T3_BACKGROUND_PID}" 2>/dev/null || true
+  ddev exec bash -c "pkill -f 't3 serve'" >/dev/null 2>&1 || true
+}
+
+environment_id() {
+  local https_port="${1}"
+
+  curl -sS --max-time 5 "https://${PROJNAME}.ddev.site:${https_port}/.well-known/t3/environment" \
+    | sed -n 's/.*"environmentId":"\([^"]*\)".*/\1/p'
+}
+
 @test "install from directory" {
   set -eu -o pipefail
   mkdir -p .ddev
@@ -319,6 +350,12 @@ EOF
   assert_success
   run ddev restart -y
   assert_success
+  # DDEV's custom configuration check must not list the generated files.
+  # "ddev restart" prints it only in interactive mode, so run the check itself.
+  run ddev utility check-custom-config
+  assert_success
+  refute_output --partial "assistant-t3.yaml"
+  refute_output --partial "Dockerfile.assistant-t3"
   read -r _ _ expected_direct_port < <(expected_ports_for_project "${PROJNAME}")
   health_checks 21000 21001 3774 127.0.0.1 "${expected_direct_port}"
 
@@ -332,6 +369,98 @@ EOF
   assert_failure
   assert_output --partial "needs Node.js >=99, but the web container has v"
   refute_output --partial "Starting T3"
+}
+
+# T3 prints pairing links with the web container's IP, which changes when DDEV
+# recreates the container. "ddev t3 pair" must put the token on the project URL
+# through ddev-router instead, and that URL must reach the same T3 environment,
+# WebSocket included, after a restart. Direct publishing is off, so nothing
+# here can pass through the direct port.
+@test "pair uses the project URL" {
+  set -eu -o pipefail
+  local https_port=21001 pairing_base first_environment_id
+
+  mkdir -p .ddev
+  cat > .ddev/.env.assistant-t3 <<'EOF'
+ASSISTANT_T3_VERSION=latest
+ASSISTANT_T3_HTTP_PORT=21000
+ASSISTANT_T3_HTTPS_PORT=21001
+ASSISTANT_T3_DIRECT_BIND_ADDRESS=
+EOF
+  run ddev add-on get "${DIR}"
+  assert_success
+  run ddev restart -y
+  assert_success
+  pairing_base="https://${PROJNAME}.ddev.site:${https_port}"
+
+  # "install from release" shares health_checks, so the pair command's help
+  # and start hints are checked here.
+  run ddev t3 help
+  assert_success
+  assert_output --partial "ddev t3 pair"
+  run timeout 20s ddev t3 start
+  assert_failure 124
+  assert_output --partial 'run "ddev t3 pair"'
+  ddev exec bash -c "pkill -f 't3 serve'" >/dev/null 2>&1 || true
+
+  # Bad options fail before T3 is involved.
+  run ddev t3 pair --base-url "http://example.test/path"
+  assert_failure
+  assert_output --partial "--base-url must look like"
+  run ddev t3 pair --unknown
+  assert_failure
+  assert_output --partial "unknown pair option '--unknown'"
+
+  # Without a running server, "t3 pair" fails and the command says why.
+  run ddev t3 pair
+  assert_failure
+  assert_output --partial "If T3 is not running"
+
+  start_t3_in_background "${https_port}"
+
+  run ddev t3 pair --ttl 10m --label bats
+  assert_success
+  assert_output --partial "Pairing URL: ${pairing_base}/pair#token="
+  assert_output --partial "App link: t3code://pair?pairingUrl=https%3A%2F%2F${PROJNAME}.ddev.site%3A${https_port}%2Fpair%23token%3D"
+  assert_output --regexp "Token: [A-Z0-9]+"
+  assert_output --partial "Expires: "
+  assert_output --partial "The app saves ${pairing_base} and"
+  refute_output --regexp "https?://(172|10|192\.168)\."
+
+  run ddev t3 pair --base-url "http://laptop.example.ts.net:12345/"
+  assert_success
+  assert_output --partial "Pairing URL: http://laptop.example.ts.net:12345/pair#token="
+  assert_output --partial "pairingUrl=http%3A%2F%2Flaptop.example.ts.net%3A12345%2Fpair%23token%3D"
+
+  # The pairing page and the WebSocket endpoint answer through ddev-router.
+  # Without a credential T3 itself refuses the upgrade with 401, so a 401 from
+  # T3's auth, not a 502 or 404 from the router, shows the upgrade got through.
+  run curl -sS -o /dev/null -w '%{http_code}' --max-time 5 "${pairing_base}/pair"
+  assert_success
+  assert_output "200"
+  run curl -sS -i --max-time 5 --http1.1 \
+    -H 'Connection: Upgrade' -H 'Upgrade: websocket' \
+    -H 'Sec-WebSocket-Version: 13' -H 'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==' \
+    "${pairing_base}/ws?orchestrationProtocol=2"
+  assert_output --partial "401 Unauthorized"
+  assert_output --partial "auth_invalid"
+
+  first_environment_id="$(environment_id "${https_port}")"
+  [ -n "${first_environment_id}" ] || fail "no environmentId from ${pairing_base}"
+  stop_t3_in_background
+
+  # A saved connection is the URL plus the environment it paired with; both
+  # have to survive the web container being recreated.
+  run ddev restart -y
+  assert_success
+  start_t3_in_background "${https_port}"
+  run environment_id "${https_port}"
+  assert_success
+  assert_output "${first_environment_id}"
+  run ddev t3 pair
+  assert_success
+  assert_output --partial "Pairing URL: ${pairing_base}/pair#token="
+  stop_t3_in_background
 }
 
 # An empty ASSISTANT_T3_DIRECT_BIND_ADDRESS turns direct publishing off, leaving

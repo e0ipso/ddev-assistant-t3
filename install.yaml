@@ -75,12 +75,20 @@ post_install_actions:
     if [ ! -f "${env_file}" ]; then
       {
         echo "#ddev-generated"
+        echo "#ddev-silent-no-warn"
         echo "# User-editable Assistant T3 add-on configuration."
         echo "# Re-run 'ddev add-on get e0ipso/ddev-assistant-t3' and 'ddev restart' after changing port or version values."
         echo "# ASSISTANT_T3_DIRECT_BIND_ADDRESS accepts a comma-separated list of host"
         echo "# addresses. Add a Tailscale IP to reach T3 from the tailnet, use 0.0.0.0 for"
         echo "# every interface, or leave it empty to publish nothing outside ddev-router."
       } > "${env_file}"
+    fi
+    # DDEV's custom configuration check flags #ddev-generated files that are not
+    # in the add-on's project_files, which every file written here is. Silence
+    # it in env files written by earlier versions too.
+    if grep -qx "#ddev-generated" "${env_file}" && ! grep -qx "#ddev-silent-no-warn" "${env_file}"; then
+      awk '{ print } $0 == "#ddev-generated" && !done { print "#ddev-silent-no-warn"; done = 1 }' "${env_file}" > "${env_file}.tmp"
+      mv "${env_file}.tmp" "${env_file}"
     fi
 
     if [ -f docker-compose.assistant-t3.yaml ] && grep -q "#ddev-generated" docker-compose.assistant-t3.yaml; then
@@ -146,6 +154,7 @@ post_install_actions:
 
     cat > config.assistant-t3.yaml <<EOF
     #ddev-generated
+    #ddev-silent-no-warn
     # Expose T3 from the web container through stable project-specific DDEV ports.
     web_extra_exposed_ports:
       - name: assistant-t3
@@ -164,6 +173,7 @@ post_install_actions:
     cat > traefik/config/config.assistant-t3.yaml <<EOF
     #assistant-t3-generated
     # Managed by ddev-assistant-t3. Remove the marker above to keep edits on add-on removal.
+    #ddev-silent-no-warn
     http:
       middlewares:
         ${sitename}-assistant-t3-https-proto:
@@ -235,6 +245,7 @@ post_install_actions:
     # quoted list entries in this file as direct publishes.
     {
       echo "#ddev-generated"
+      echo "#ddev-silent-no-warn"
       echo "services:"
       echo "  web:"
       echo "    environment:"
@@ -275,6 +286,7 @@ post_install_actions:
     mkdir -p web-build t3
     cat > web-build/Dockerfile.assistant-t3 <<EOF
     #ddev-generated
+    #ddev-silent-no-warn
     ${cache_bust}
     RUN set -eux; \\
         if ! command -v npm >/dev/null 2>&1; then \\
